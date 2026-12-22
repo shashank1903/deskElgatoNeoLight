@@ -23,6 +23,10 @@ A small, local-first Hammerspoon controller for a Wi-Fi-enabled Elgato Key Light
 
 4. Reload Hammerspoon. Open the **Desk > Automation** menu to configure optional features. For device verification, first enter your light's serial number; for weather, enter approximate city coordinates and enable the weather setting. Weather uses [Open-Meteo](https://open-meteo.com/); no weather request is made until enabled. Camera detection does not record video and no calendar access is needed.
 
+## Focus timer
+
+Open **Desk > Focus timer** and select 25 or 50 minutes. The macOS menu bar shows the remaining time (for example, `☀ Desk · 24:59`) and updates every second. When the timer expires, the countdown disappears and the existing break alert appears. Select **Cancel focus timer** to remove it immediately. The timer uses elapsed wall-clock time, so time spent asleep counts toward the session; an expired alert appears when the Mac is active again. Reloading Hammerspoon resets the countdown.
+
 ## Shortcuts
 
 | Ctrl + Option + … | Action |

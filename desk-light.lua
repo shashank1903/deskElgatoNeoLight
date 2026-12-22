@@ -128,11 +128,17 @@ local refresh
 local function log(msg)
     print("[Desk Light] " .. msg)
 end
+local function focusRemaining()
+    if not pomodoroEnd then return nil end
+    local seconds = math.max(0, pomodoroEnd - os.time())
+    return string.format("%02d:%02d", math.floor(seconds / 60), seconds % 60)
+end
 local function updateMenu()
     if not menu then return end
     local symbol = lastOn and (cameraOn and "◉" or "☀") or "☾"
-    menu:setTitle(symbol .. " Desk")
-    menu:setTooltip(lastMode .. (lastOn and (" • " .. BRIGHTNESS .. "% • " .. lastK .. "K") or " • OFF"))
+    local remaining = focusRemaining()
+    menu:setTitle(symbol .. " Desk" .. (remaining and (" · " .. remaining) or ""))
+    menu:setTooltip(lastMode .. (lastOn and (" • " .. BRIGHTNESS .. "% • " .. lastK .. "K") or " • OFF") .. (remaining and (" • Focus: " .. remaining) or ""))
 end
 local function send(on, kelvin, id, attempt)
     if id ~= generation then return end
@@ -428,6 +434,7 @@ local function toggleOption(k)
 end
 local function startPomodoro(minutes)
     pomodoroEnd = os.time() + minutes*60
+    updateMenu()
     hs.alert.show("Focus timer: " .. minutes .. " minutes")
 end
 local function reminder(minutes)
@@ -439,6 +446,7 @@ local function timerCheck()
     if not locked and not sleeping and not displayAsleep and not inactive then
         if pomodoroEnd and now >= pomodoroEnd then
             pomodoroEnd = nil
+            updateMenu()
             hs.alert.show("Time for a short break", 4)
         end
         if reminderEnd and now >= reminderEnd then
@@ -485,10 +493,10 @@ local function buildMenu()
             menuItem("Clear Wi-Fi restriction", function() save("homeSSID",""); refresh(true) end),
             menuItem("Weather & sunset (Open-Meteo)", function() toggleOption("weather") end, options.weather),
         }},
-        {title="Focus timer", menu={
+        {title="Focus timer" .. (focusRemaining() and (" · " .. focusRemaining()) or ""), menu={
             menuItem("25 minutes", function() startPomodoro(25) end),
             menuItem("50 minutes", function() startPomodoro(50) end),
-            menuItem("Cancel focus timer", function() pomodoroEnd=nil end),
+            menuItem("Cancel focus timer", function() pomodoroEnd=nil; updateMenu() end),
         }},
         {title="Meeting reminders", menu={
             menuItem("In 5 minutes", function() reminder(5) end),
@@ -528,7 +536,11 @@ deskLightTimer = hs.timer.doEvery(POLL, function()
         locked = known
     end
     refresh()
+end)
+-- Update the countdown once per second without polling the camera or light.
+deskLightFocusTimer = hs.timer.doEvery(1, function()
     timerCheck()
+    if pomodoroEnd then updateMenu() end
 end)
 deskLightWeatherTimer = hs.timer.doEvery(30*60, fetchWeather)
 deskLightVerifyTimer = hs.timer.doEvery(60, verifyState)
