@@ -25,7 +25,11 @@ A small, local-first Hammerspoon controller for a Wi-Fi-enabled Elgato Key Light
 
 ## Focus timer
 
-Open **Desk > Focus timer** and select 25 or 50 minutes. The macOS menu bar shows the remaining time (for example, `☀ Desk · 24:59`) and updates every second. When the timer expires, the countdown disappears and the existing break alert appears. Select **Cancel focus timer** to remove it immediately. The timer uses elapsed wall-clock time, so time spent asleep counts toward the session; an expired alert appears when the Mac is active again. Reloading Hammerspoon resets the countdown.
+Open **Desk > Focus timer** and select 25 minutes, 50 minutes, or **Custom duration…** to enter any whole-minute duration from 1 to 10,080 (seven days). The macOS menu bar shows the remaining time (for example, `☀ Desk · 24:59`) and updates every second. Starting another timer replaces the existing one; invalid input or cancelling the dialog leaves it unchanged.
+
+When the timer expires, the countdown disappears, a break alert appears, and the light flashes five times (five off/on cycles, each phase held for at least one second after the device acknowledges it). The final on-state restores the normal temperature and configured brightness (100% by default). The flash signal is skipped or stopped when the normal rules require the light to be off, or while a camera/meeting mode is active. A network failure may interrupt the signal; the controller restores its normal policy after a 90-second timeout. **Cancel focus timer** also stops an active flash sequence.
+
+The timer uses elapsed wall-clock time, so time spent asleep counts toward the session; an expired alert appears when the Mac is active again. Reloading Hammerspoon resets the countdown.
 
 ## Shortcuts
 

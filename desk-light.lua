@@ -117,6 +117,7 @@ local weather = {cloud=nil, sunset=nil, updated=0}
 local weatherBusy = false
 local verificationBusy = false
 local pomodoroEnd = nil
+local focusFlash = nil -- confirmed off/on phases; never changes the normal lighting profile
 local reminderEnd = nil
 local lastMode, lastK, lastOn = "Starting", MEETING_K, false
 local lastKey, confirmedKey = nil, nil
@@ -296,6 +297,10 @@ refresh = function(force, delay)
     meetingApp = options.appMode and not not isMeetingApp(frontApp()) or false
     local on, k, mode = desired()
     lastOn, lastK, lastMode = on, k, mode
+    -- A break signal must never override an off rule or interrupt a meeting.
+    if focusFlash and (not on or mode == "Camera / meeting" or mode == "Meeting app ready") then
+        focusFlash = nil
+    end
     updateMenu()
     -- Never try to connect to a same-numbered device on a different network.
     if mode == "Away from home Wi-Fi" then
@@ -308,7 +313,11 @@ refresh = function(force, delay)
         lastKey, confirmedKey = nil, nil
         return
     end
-    request(on, k, force, on and delay or 0)
+    if focusFlash then
+        request(focusFlash.phase == "on", k, force, 0)
+    else
+        request(on, k, force, on and delay or 0)
+    end
 end
 
 local function fetchWeather()
@@ -333,7 +342,7 @@ end
 -- Optional periodic reconciliation: if Control Center changes the light
 -- outside Hammerspoon, restore configured brightness and temperature.
 local function verifyState()
-    if not options.verifyState or verificationBusy or locked or sleeping or displayAsleep or inactive
+    if focusFlash or not options.verifyState or verificationBusy or locked or sleeping or displayAsleep or inactive
         or pendingTimer or activeTask or not confirmedKey or confirmedKey ~= lastKey
         or lastMode == "Away from home Wi-Fi" then return end
     verificationBusy = true
@@ -342,7 +351,7 @@ local function verifyState()
         if id ~= generation then verificationBusy = false; return end
         hs.http.asyncGet(URL, nil, function(code, body)
             verificationBusy = false
-            if id ~= generation or not options.verifyState or code ~= 200 then return end
+            if focusFlash or id ~= generation or not options.verifyState or code ~= 200 then return end
             local info = safe(function() return hs.json.decode(body) end, nil)
             local l = type(info) == "table" and info.lights and info.lights[1]
             if type(l) ~= "table" then return end
@@ -432,10 +441,68 @@ local function toggleOption(k)
     end
     refresh()
 end
+-- Each phase starts with the usual guarded request. Count only acknowledged
+-- off/on pairs, hold each phase for at least one second, and restore automatic
+-- lighting if the connection fails or the session becomes ineligible.
+local function stopFocusFlash()
+    if not focusFlash then return end
+    focusFlash = nil
+    refresh()
+end
+local function startFocusFlash()
+    focusFlash = {phase="off", completed=0, heldSince=nil, deadline=os.time()+90}
+    refresh()
+end
+local function tickFocusFlash(now)
+    local f = focusFlash
+    if not f then return end
+    if now >= f.deadline then
+        log("Focus flashes timed out; restoring normal lighting")
+        stopFocusFlash()
+        return
+    end
+    local expected = f.phase == "on" and ("on:" .. mired(lastK)) or "off"
+    if confirmedKey ~= expected or lastKey ~= expected then
+        f.heldSince = nil
+        return
+    end
+    if not f.heldSince then f.heldSince = now; return end
+    if now - f.heldSince < 1 then return end
+    f.heldSince = nil
+    if f.phase == "off" then
+        f.phase = "on"
+    else
+        f.completed = f.completed + 1
+        if f.completed >= 5 then
+            stopFocusFlash()
+            return
+        end
+        f.phase = "off"
+    end
+    refresh()
+end
 local function startPomodoro(minutes)
+    stopFocusFlash()
     pomodoroEnd = os.time() + minutes*60
     updateMenu()
     hs.alert.show("Focus timer: " .. minutes .. " minutes")
+end
+local function customPomodoro()
+    local button, input = hs.dialog.textPrompt(
+        "Custom focus timer", "Enter a duration in whole minutes (1–10080):",
+        "25", "Start", "Cancel")
+    if button ~= "Start" then return end
+    local minutes = tonumber((input or ""):match("^%s*(%d+)%s*$"))
+    if not minutes or minutes < 1 or minutes > 10080 then
+        hs.alert.show("Enter a whole number from 1 to 10080 minutes", 4)
+        return
+    end
+    startPomodoro(minutes)
+end
+local function cancelPomodoro()
+    pomodoroEnd = nil
+    stopFocusFlash()
+    updateMenu()
 end
 local function reminder(minutes)
     reminderEnd = os.time() + minutes*60
@@ -448,12 +515,14 @@ local function timerCheck()
             pomodoroEnd = nil
             updateMenu()
             hs.alert.show("Time for a short break", 4)
+            startFocusFlash()
         end
         if reminderEnd and now >= reminderEnd then
             reminderEnd = nil
             hs.alert.show("Meeting reminder", 4)
         end
     end
+    tickFocusFlash(now)
 end
 local function menuItem(title, fn, checked)
     return {title=title, fn=fn, checked=checked}
@@ -496,7 +565,8 @@ local function buildMenu()
         {title="Focus timer" .. (focusRemaining() and (" · " .. focusRemaining()) or ""), menu={
             menuItem("25 minutes", function() startPomodoro(25) end),
             menuItem("50 minutes", function() startPomodoro(50) end),
-            menuItem("Cancel focus timer", function() pomodoroEnd=nil; updateMenu() end),
+            menuItem("Custom duration…", customPomodoro),
+            menuItem("Cancel focus timer", cancelPomodoro),
         }},
         {title="Meeting reminders", menu={
             menuItem("In 5 minutes", function() reminder(5) end),
@@ -537,7 +607,7 @@ deskLightTimer = hs.timer.doEvery(POLL, function()
     end
     refresh()
 end)
--- Update the countdown once per second without polling the camera or light.
+-- Update the countdown and advance confirmed flash phases once per second.
 deskLightFocusTimer = hs.timer.doEvery(1, function()
     timerCheck()
     if pomodoroEnd then updateMenu() end
