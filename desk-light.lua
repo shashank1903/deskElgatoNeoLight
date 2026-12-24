@@ -113,7 +113,9 @@ local function sessionLocked()
 end
 local sleeping, displayAsleep, inactive = false, false, false
 local locked = safe(sessionLocked, false)
-local manual = nil               -- {name, k} or {name="Off", off=true}; clears on unlock
+local manual = nil               -- {name, k}; temperature override clears on unlock
+local elgatoOffKey = KEY .. "elgatoManualOff." .. IP
+local elgatoManualOff = hs.settings.get(elgatoOffKey) == true
 local cameraOn, meetingApp = false, false
 local cameraGraceUntil = 0
 local weather = {cloud=nil, sunset=nil, updated=0}
@@ -132,7 +134,7 @@ local refresh
 local function log(msg)
     print("[Desk Light] " .. msg)
 end
--- Nanoleaf follows the normal Elgato power policy, not its brief focus flashes.
+-- Nanoleaf follows the common desk power policy, not Elgato manual OFF or focus flashes.
 -- Pair only through an explicit menu action. The credential is scoped to the
 -- configured address and stored in local Hammerspoon settings, never in source.
 local shapes = {status="Not configured", target=nil, applied=nil, retryAt=0,
@@ -146,6 +148,9 @@ local function privateIPv4(ip)
 end
 local shapesBase = privateIPv4(NANOLEAF_IP) and ("http://" .. NANOLEAF_IP .. ":16021/api/v1/") or nil
 local shapesKey = KEY .. "nanoleafToken." .. NANOLEAF_IP
+local shapesOffKey = KEY .. "nanoleafManualOff." .. NANOLEAF_IP
+-- A separate, persistent manual-off override. Never changes Elgato policy.
+shapes.manualOff = shapesBase ~= nil and hs.settings.get(shapesOffKey) == true
 local function validToken(t)
     return type(t)=="string" and #t>0 and #t<=256 and t:match("^[%w_%-]+$") ~= nil
 end
@@ -270,7 +275,9 @@ local function focusRemaining()
 end
 local function updateMenu()
     if not menu then return end
-    local symbol = lastOn and (cameraOn and "◉" or "☀") or "☾"
+    local shapesOn = shapes.token and not shapes.authFailed and shapes.target
+                     and shapes.target:sub(1,2)=="on"
+    local symbol = (lastOn or shapesOn) and (cameraOn and "◉" or "☀") or "☾"
     local remaining = focusRemaining()
     menu:setTitle(symbol .. " Desk" .. (remaining and (" · " .. remaining) or ""))
     menu:setTooltip(lastMode .. (lastOn and (" • " .. BRIGHTNESS .. "% • " .. lastK .. "K") or " • OFF") .. (remaining and (" • Focus: " .. remaining) or ""))
@@ -416,7 +423,6 @@ local function desired()
     if options.acOnly and safe(function() return hs.battery.powerSource() end,"AC Power") == "Battery Power" then
         return false, MEETING_K, "On battery"
     end
-    if manual and manual.off then return false, MEETING_K, "Manual off" end
     if cameraOn or os.time() < cameraGraceUntil then return true, MEETING_K, "Camera / meeting" end
     if meetingApp then return true, MEETING_K, "Meeting app ready" end
     if manual then return true, manual.k, manual.name end
@@ -436,7 +442,8 @@ refresh = function(force, delay)
     cameraOn = detected == true
     if previousCamera and not cameraOn then cameraGraceUntil = os.time() + 5 end
     meetingApp = options.appMode and not not isMeetingApp(frontApp()) or false
-    local on, k, mode = desired()
+    local deskOn, k, mode = desired() -- shared automation before per-device overrides
+    local on = deskOn and not elgatoManualOff
     -- Shapes supports up to 6500K. Limit both to the shared range when
     -- temperature sync is active; otherwise Elgato retains its full range.
     if NANOLEAF_SYNC_TEMPERATURE and shapesBase and shapes.token and not shapes.authFailed then
@@ -448,7 +455,8 @@ refresh = function(force, delay)
     else
         -- Actual camera use (not just a foreground meeting app) wins.
         -- Keep panels off for the existing five-second camera release grace.
-        requestShapes(on and detected == false and os.time() >= cameraGraceUntil, k, force)
+        requestShapes(deskOn and not shapes.manualOff and detected == false
+                      and os.time() >= cameraGraceUntil, k, force)
     end
     -- A break signal must never override an off rule or interrupt a meeting.
     if focusFlash and (not on or mode == "Camera / meeting" or mode == "Meeting app ready") then
@@ -562,9 +570,10 @@ local function preset(name, k)
     refresh()
 end
 local function toggle()
-    if lastOn then manual = {name="Off", off=true}
-    else manual = {name="Manual", k=MEETING_K} end
+    elgatoManualOff = not elgatoManualOff
+    hs.settings.set(elgatoOffKey, elgatoManualOff)
     refresh()
+    hs.alert.show(elgatoManualOff and "Elgato manually off" or "Elgato automatic control restored")
 end
 local function auto()
     manual = nil
@@ -677,6 +686,17 @@ local function timerCheck()
     end
     tickFocusFlash(now)
 end
+local function toggleShapes()
+    if not shapesBase or not shapes.token or shapes.authFailed then return end
+    shapes.manualOff = not shapes.manualOff
+    hs.settings.set(shapesOffKey, shapes.manualOff)
+    refresh() -- normal Elgato state remains unchanged
+    if shapes.manualOff then
+        hs.alert.show("Nanoleaf manually off")
+    else
+        hs.alert.show("Nanoleaf automatic control restored")
+    end
+end
 local function menuItem(title, fn, checked)
     return {title=title, fn=fn, checked=checked}
 end
@@ -685,11 +705,13 @@ local function buildMenu()
     if lastMode == "Away from home Wi-Fi" then status = "Network restriction active" end
     local items = {
         {title=lastMode .. (lastOn and (" • " .. BRIGHTNESS .. "% • " .. lastK .. "K") or " • OFF"), disabled=true},
-        {title=status .. " • " .. IP, disabled=true},
-        {title="Nanoleaf Shapes: " .. shapes.status, disabled=true},
+        {title="Elgato: " .. status .. (elgatoManualOff and " • Manual off" or "") .. " • " .. IP, disabled=true},
+        menuItem(elgatoManualOff and "Turn Elgato Key Light on (automatic)" or "Turn Elgato Key Light off", toggle),
+        {title="Nanoleaf Shapes: " .. shapes.status .. (shapes.manualOff and " • Manual off" or ""), disabled=true},
+        {title=shapes.manualOff and "Turn Nanoleaf Shapes on (automatic)" or "Turn Nanoleaf Shapes off",
+         fn=toggleShapes, disabled=not shapesBase or not shapes.token or shapes.authFailed},
         menuItem("Pair Nanoleaf Shapes…", pairShapes),
         {title="-"},
-        menuItem(lastOn and "Turn light off" or "Turn light on", toggle),
         menuItem("Automatic schedule", auto, manual == nil),
         menuItem("Meeting / daylight · " .. MEETING_K .. "K", function() preset("Manual meeting", MEETING_K) end),
         menuItem("Focus · " .. FOCUS_K .. "K", function() preset("Manual focus", FOCUS_K) end),
