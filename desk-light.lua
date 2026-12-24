@@ -697,6 +697,14 @@ local function toggleShapes()
         hs.alert.show("Nanoleaf automatic control restored")
     end
 end
+-- Label only hotkeys that Hammerspoon successfully registered. These
+-- are the existing global Ctrl+Option shortcuts, not Command-key equivalents.
+local boundShortcuts = {}
+local shortcutGlyphs = {left="←", right="→"}
+local function shortcutLabel(title, key)
+    if not boundShortcuts[key] then return title end
+    return title .. "    ⌃⌥" .. (shortcutGlyphs[key] or key)
+end
 local function menuItem(title, fn, checked)
     return {title=title, fn=fn, checked=checked}
 end
@@ -706,20 +714,20 @@ local function buildMenu()
     local items = {
         {title=lastMode .. (lastOn and (" • " .. BRIGHTNESS .. "% • " .. lastK .. "K") or " • OFF"), disabled=true},
         {title="Elgato: " .. status .. (elgatoManualOff and " • Manual off" or "") .. " • " .. IP, disabled=true},
-        menuItem(elgatoManualOff and "Turn Elgato Key Light on (automatic)" or "Turn Elgato Key Light off", toggle),
+        menuItem(shortcutLabel(elgatoManualOff and "Turn Elgato Key Light on (automatic)" or "Turn Elgato Key Light off", "L"), toggle),
         {title="Nanoleaf Shapes: " .. shapes.status .. (shapes.manualOff and " • Manual off" or ""), disabled=true},
-        {title=shapes.manualOff and "Turn Nanoleaf Shapes on (automatic)" or "Turn Nanoleaf Shapes off",
+        {title=shortcutLabel(shapes.manualOff and "Turn Nanoleaf Shapes on (automatic)" or "Turn Nanoleaf Shapes off", "S"),
          fn=toggleShapes, disabled=not shapesBase or not shapes.token or shapes.authFailed},
         menuItem("Pair Nanoleaf Shapes…", pairShapes),
         {title="-"},
-        menuItem("Automatic schedule", auto, manual == nil),
-        menuItem("Meeting / daylight · " .. MEETING_K .. "K", function() preset("Manual meeting", MEETING_K) end),
-        menuItem("Focus · " .. FOCUS_K .. "K", function() preset("Manual focus", FOCUS_K) end),
+        menuItem(shortcutLabel("Automatic schedule", "A"), auto, manual == nil),
+        menuItem(shortcutLabel("Meeting / daylight · " .. MEETING_K .. "K", "M"), function() preset("Manual meeting", MEETING_K) end),
+        menuItem(shortcutLabel("Focus · " .. FOCUS_K .. "K", "F"), function() preset("Manual focus", FOCUS_K) end),
         menuItem("Relax · " .. EVENING_K .. "K", function() preset("Manual relax", EVENING_K) end),
-        menuItem("Night · " .. NIGHT_K .. "K", function() preset("Manual night", NIGHT_K) end),
+        menuItem(shortcutLabel("Night · " .. NIGHT_K .. "K", "N"), function() preset("Manual night", NIGHT_K) end),
         {title="Temperature", menu={
-            menuItem("Cooler (+250K)", function() adjust(250) end),
-            menuItem("Warmer (−250K)", function() adjust(-250) end),
+            menuItem(shortcutLabel("Cooler (+250K)", "right"), function() adjust(250) end),
+            menuItem(shortcutLabel("Warmer (−250K)", "left"), function() adjust(-250) end),
             menuItem("5600K daylight", function() preset("Manual daylight", 5600) end),
             menuItem("6000K cool daylight", function() preset("Manual cool", 6000) end),
         }},
@@ -760,10 +768,15 @@ if menu then menu:setMenu(buildMenu) end
 local mods = {"ctrl","alt"}
 local function bind(key, action)
     if not HOTKEYS then return end
-    local ok, err = pcall(function() hs.hotkey.bind(mods,key,action) end)
-    if not ok then log("Hotkey " .. key .. ": " .. tostring(err)) end
+    local ok, hotkey = pcall(function() return hs.hotkey.bind(mods,key,action) end)
+    if ok and hotkey then
+        boundShortcuts[key] = hotkey -- keep a reference and show the binding
+    else
+        log("Hotkey " .. key .. " could not be registered")
+    end
 end
 bind("L", toggle)
+if shapesBase then bind("S", toggleShapes) end
 bind("M", function() preset("Manual meeting", MEETING_K) end)
 bind("F", function() preset("Manual focus",FOCUS_K) end)
 bind("N", function() preset("Manual night",NIGHT_K) end)

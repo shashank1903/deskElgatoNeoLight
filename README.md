@@ -50,13 +50,14 @@ The timer uses elapsed wall-clock time, so time spent asleep counts toward the s
 | Ctrl + Option + … | Action |
 | --- | --- |
 | L | Toggle Elgato power |
+| S | Toggle Nanoleaf Shapes power (when configured and paired) |
 | M | Meeting mode |
 | F | Focus |
 | N | Night |
 | A | Automatic schedule |
 | Left / Right | Warmer / cooler |
 
-Set `HOTKEYS = false` if these conflict with your setup.
+Registered shortcuts are displayed next to their corresponding Desk menu items (⌃ = Control, ⌥ = Option); temperature adjustments are shown in the Temperature submenu. Set `HOTKEYS = false` if these conflict with your setup; shortcut labels then disappear.
 
 ## Notes
 
