@@ -10,6 +10,7 @@ A small, local-first Hammerspoon controller for a Wi-Fi-enabled Elgato Key Light
 - Adds the **Desk** macOS menu bar controller and optional keyboard shortcuts.
 - Offers optional display, charger, inactivity, Wi-Fi and device-identity restrictions; periodic state correction maintains the configured brightness.
 - Supports opt-in Open-Meteo cloud cover/sunset integration and local focus/reminder timers.
+- Optional Nanoleaf Shapes integration: follows normal desk-light power, switches off when a camera is detected, and resumes the last panel scene after the camera stops.
 
 ## Setup
 
@@ -22,6 +23,15 @@ A small, local-first Hammerspoon controller for a Wi-Fi-enabled Elgato Key Light
    ```
 
 4. Reload Hammerspoon. Open the **Desk > Automation** menu to configure optional features. For device verification, first enter your light's serial number; for weather, enter approximate city coordinates and enable the weather setting. Weather uses [Open-Meteo](https://open-meteo.com/); no weather request is made until enabled. Camera detection does not record video and no calendar access is needed.
+
+## Optional Nanoleaf Shapes
+
+1. Set `NANOLEAF_IP` to the panels' reserved private IPv4 address in the Lua settings block. Leave it blank if you do not use Shapes.
+2. Reload Hammerspoon. Open **Desk > Pair Nanoleaf Shapes…**.
+3. Hold the physical Shapes controller power button for 5–7 seconds until its indicator flashes, then click **Pair** within 30 seconds. The script stores the returned API token in local Hammerspoon settings, scoped to the device IP. Do not share those settings or expose port 16021 to the internet; the local API uses unencrypted HTTP.
+4. Test by opening and closing a camera app. Shapes follow normal Elgato power policy on wake, unlock, lock, sleep and manual power changes, except that actual camera activity overrides Shapes to OFF. Camera-property events and a one-second polling fallback detect activity; response also depends on device/network latency. After the camera stops, a five-second grace period prevents flicker before Shapes resume their existing scene. If camera detection errors, the panels remain off. Elgato retains its meeting profile and flashes independently when focus sessions finish.
+
+The **Desk** menu shows pairing and command status; use the pairing action again if authorization is rejected. No cloud login or calendar access is used by the Shapes integration. Use only on a trusted LAN.
 
 ## Focus timer
 

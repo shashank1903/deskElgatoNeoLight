@@ -6,6 +6,8 @@
 
 -- REQUIRED: IP address shown in Elgato Control Center device settings.
 local IP = ""
+-- OPTIONAL: private IPv4 address of Nanoleaf Shapes (leave blank to disable).
+local NANOLEAF_IP = ""
 -- OPTIONAL: exact device serial from the same settings. Enables identity guard.
 local EXPECTED_SERIAL = ""
 -- Default is fixed brightness in every on-state. Adjust here to suit your setup.
@@ -22,7 +24,7 @@ local CLOUDY_K = 6000
 -- Optional hardware and inactivity rules, enabled through the Desk menu.
 local DISPLAY_MATCH = "Studio Display" -- case-insensitive substring of screen name
 local IDLE_SECONDS = 10 * 60
-local POLL = 2
+local POLL = NANOLEAF_IP ~= "" and 1 or 2 -- faster camera fallback when Shapes is configured
 local HOTKEYS = true -- disable if Ctrl+Alt shortcuts conflict with your setup
 
 -- Optional Open-Meteo integration: enter approximate city coordinates;
@@ -129,6 +131,127 @@ local refresh
 local function log(msg)
     print("[Desk Light] " .. msg)
 end
+-- Nanoleaf follows the normal Elgato power policy, not its brief focus flashes.
+-- Pair only through an explicit menu action. The credential is scoped to the
+-- configured address and stored in local Hammerspoon settings, never in source.
+local shapes = {status="Not configured", target=nil, applied=nil, retryAt=0,
+                task=nil, pairing=false, authFailed=false}
+local function privateIPv4(ip)
+    local a,b,c,d=ip:match("^(%d+)%.(%d+)%.(%d+)%.(%d+)$")
+    if not a then return false end
+    a,b,c,d=tonumber(a),tonumber(b),tonumber(c),tonumber(d)
+    if a>255 or b>255 or c>255 or d>255 then return false end
+    return a==10 or (a==172 and b>=16 and b<=31) or (a==192 and b==168)
+end
+local shapesBase = privateIPv4(NANOLEAF_IP) and ("http://" .. NANOLEAF_IP .. ":16021/api/v1/") or nil
+local shapesKey = KEY .. "nanoleafToken." .. NANOLEAF_IP
+local function validToken(t)
+    return type(t)=="string" and #t>0 and #t<=256 and t:match("^[%w_%-]+$") ~= nil
+end
+if shapesBase then
+    local saved = hs.settings.get(shapesKey)
+    if validToken(saved) then shapes.token=saved end
+    shapes.status = shapes.token and "Waiting" or "Pairing required"
+elseif NANOLEAF_IP ~= "" then
+    shapes.status = "Invalid private IPv4 address"
+end
+-- Pass the URL on curl stdin, not in argv; never print URL, token or body.
+-- Disable proxy and curlrc for this trusted-LAN-only HTTP endpoint.
+local function shapesTask(path, method, body, done)
+    local args={"-q","--silent","--noproxy","*","--connect-timeout","2","--max-time","3",
+                "--config","-","--request",method,"--write-out","\n%{http_code}"}
+    if body then
+        args[#args+1]="--header"; args[#args+1]="Content-Type: application/json"
+        args[#args+1]="--data"; args[#args+1]=body
+    end
+    local task = hs.task.new("/usr/bin/curl", function(code,out)
+        local response, status = (out or ""):match("^(.*)\n(%d%d%d)$")
+        done(code, tonumber(status) or 0, response or "")
+    end,args)
+    if not task then return false end
+    shapes.task=task
+    task:setInput('url = "' .. shapesBase .. path .. '"\n')
+    if not task:start() then shapes.task=nil; return false end
+    return true
+end
+local function requestShapes(on, force)
+    if not shapesBase then return end
+    if on == nil then
+        -- Network restriction: don't send even an off command on the wrong LAN.
+        shapes.target, shapes.applied = nil, nil
+        shapes.status = "Network restricted"
+        return
+    end
+    local changed = shapes.target ~= on
+    shapes.target = on
+    if changed or force then shapes.retryAt=0 end
+    if shapes.pairing then shapes.status="Pairing…"; return end
+    if not shapes.token or shapes.authFailed then shapes.status="Pairing required"; return end
+    if shapes.task then return end -- serialize commands; newest desired state wins
+    -- Reassert periodically in case an external app changed the panels.
+    if not force and shapes.applied==on and os.time() < shapes.recheckAt then return end
+    if os.time() < shapes.retryAt then return end
+    shapes.status = on and "Turning on…" or "Turning off…"
+    local body = on and '{"on":{"value":true}}' or '{"on":{"value":false}}'
+    local started = shapesTask(shapes.token .. "/state", "PUT", body, function(code,status)
+        shapes.task=nil
+        if code==0 and status==204 then
+            shapes.applied=on
+            shapes.recheckAt=os.time()+30
+            shapes.retryAt=0
+            shapes.status=on and "On" or "Off"
+        elseif status==401 or status==403 then
+            shapes.applied=nil
+            shapes.authFailed=true
+            shapes.status="Pairing required"
+            log("Nanoleaf authorization rejected; pair again from Desk")
+        else
+            shapes.applied=nil
+            shapes.retryAt=os.time()+ (on and 5 or 2)
+            shapes.status="Network error; retrying"
+            log("Nanoleaf request failed (HTTP " .. status .. ")")
+        end
+        -- If the camera started during an in-flight ON, send OFF immediately.
+        if refresh then refresh() end
+    end)
+    if not started then
+        shapes.applied=nil; shapes.retryAt=os.time()+5
+        shapes.status="Unable to start request; retrying"
+    end
+end
+local function pairShapes()
+    if not shapesBase or shapes.task or shapes.pairing then
+        hs.alert.show("Nanoleaf unavailable or busy; try again",4); return
+    end
+    if lastMode == "Away from home Wi-Fi" then
+        hs.alert.show("Connect to your trusted home network first",4); return
+    end
+    local button=hs.dialog.blockAlert("Pair Nanoleaf Shapes",
+        "Hold the Shapes controller power button for 5–7 seconds until its LED flashes. Then click Pair within 30 seconds.",
+        "Pair","Cancel")
+    if button~="Pair" then return end
+    shapes.pairing=true
+    shapes.status="Pairing…"
+    local started=shapesTask("new","POST",nil,function(code,status,body)
+        shapes.task=nil; shapes.pairing=false
+        local parsed=safe(function() return hs.json.decode(body) end,nil)
+        if code==0 and status>=200 and status<300 and type(parsed)=="table" and validToken(parsed.auth_token) then
+            shapes.token=parsed.auth_token
+            hs.settings.set(shapesKey,shapes.token)
+            shapes.authFailed=false; shapes.applied=nil; shapes.retryAt=0
+            shapes.status="Paired"
+            hs.alert.show("Nanoleaf paired successfully",4)
+            refresh()
+        else
+            shapes.status="Pairing failed"
+            hs.alert.show("Nanoleaf pairing failed. Hold power until LED flashes and retry.",5)
+        end
+    end)
+    if not started then
+        shapes.pairing=false; shapes.status="Pairing failed"
+        hs.alert.show("Unable to start Nanoleaf pairing",4)
+    end
+end
 local function focusRemaining()
     if not pomodoroEnd then return nil end
     local seconds = math.max(0, pomodoroEnd - os.time())
@@ -230,12 +353,18 @@ local function isMeetingApp(name)
         or name:find("webex", 1, true) or name == "facetime"
 end
 local function cameraInUse()
-    return safe(function()
+    local ok, result = pcall(function()
+        local unknown=false
         for _, cam in ipairs(hs.camera.allCameras()) do
-            if safe(function() return cam:isInUse() end, false) then return true end
+            local read, inUse = pcall(function() return cam:isInUse() end)
+            if read and inUse == true then return true end
+            if not read or type(inUse) ~= "boolean" then unknown=true end
         end
+        if unknown then return nil end
         return false
-    end, false)
+    end)
+    if ok then return result end
+    return nil
 end
 local function matchingDisplay()
     return safe(function()
@@ -292,11 +421,19 @@ local function desired()
 end
 refresh = function(force, delay)
     local previousCamera = cameraOn
-    cameraOn = cameraInUse()
+    local detected = cameraInUse()
+    cameraOn = detected == true
     if previousCamera and not cameraOn then cameraGraceUntil = os.time() + 5 end
     meetingApp = options.appMode and not not isMeetingApp(frontApp()) or false
     local on, k, mode = desired()
     lastOn, lastK, lastMode = on, k, mode
+    if mode == "Away from home Wi-Fi" then
+        requestShapes(nil, force)
+    else
+        -- Actual camera use (not just a foreground meeting app) wins.
+        -- Keep panels off for the existing five-second camera release grace.
+        requestShapes(on and detected == false and os.time() >= cameraGraceUntil, force)
+    end
     -- A break signal must never override an off rule or interrupt a meeting.
     if focusFlash and (not on or mode == "Camera / meeting" or mode == "Meeting app ready") then
         focusFlash = nil
@@ -533,6 +670,8 @@ local function buildMenu()
     local items = {
         {title=lastMode .. (lastOn and (" • " .. BRIGHTNESS .. "% • " .. lastK .. "K") or " • OFF"), disabled=true},
         {title=status .. " • " .. IP, disabled=true},
+        {title="Nanoleaf Shapes: " .. shapes.status, disabled=true},
+        menuItem("Pair Nanoleaf Shapes…", pairShapes),
         {title="-"},
         menuItem(lastOn and "Turn light off" or "Turn light on", toggle),
         menuItem("Automatic schedule", auto, manual == nil),
@@ -594,6 +733,36 @@ bind("A", auto)
 bind("right", function() adjust(250) end)
 bind("left", function() adjust(-250) end)
 -- Brightness remains fixed at the value in the settings block.
+
+-- Device property events reduce camera-to-light latency; polling remains the
+-- fallback if a camera/driver does not expose a property watcher.
+local shapesCameraWatchers = {}
+local function syncShapesCameraWatchers()
+    if not shapesBase then return end
+    local cameras=safe(function() return hs.camera.allCameras() end,{})
+    local seen={}
+    for _,cam in ipairs(cameras) do
+        local uid=safe(function() return cam:uid() end,nil)
+        if uid then
+            seen[uid]=true
+            if not shapesCameraWatchers[uid] then
+                local ok=pcall(function()
+                    cam:setPropertyWatcherCallback(function() refresh() end)
+                    cam:startPropertyWatcher()
+                end)
+                if ok then shapesCameraWatchers[uid]=cam end
+            end
+        end
+    end
+    for uid,cam in pairs(shapesCameraWatchers) do
+        if not seen[uid] then
+            pcall(function() cam:stopPropertyWatcher() end)
+            shapesCameraWatchers[uid]=nil
+        end
+    end
+end
+syncShapesCameraWatchers()
+deskLightShapesCameraTimer = hs.timer.doEvery(10, syncShapesCameraWatchers)
 
 -- Keep persistent references to watchers/timers.
 deskLightWatcher = watcher.new(systemEvent)
