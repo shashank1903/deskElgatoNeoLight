@@ -8,6 +8,7 @@
 local IP = ""
 -- OPTIONAL: private IPv4 address of Nanoleaf Shapes (leave blank to disable).
 local NANOLEAF_IP = ""
+local NANOLEAF_SYNC_TEMPERATURE = true -- false to preserve Nanoleaf scenes
 -- OPTIONAL: exact device serial from the same settings. Enables identity guard.
 local EXPECTED_SERIAL = ""
 -- Default is fixed brightness in every on-state. Adjust here to suit your setup.
@@ -174,7 +175,7 @@ local function shapesTask(path, method, body, done)
     if not task:start() then shapes.task=nil; return false end
     return true
 end
-local function requestShapes(on, force)
+local function requestShapes(on, kelvin, force)
     if not shapesBase then return end
     if on == nil then
         -- Network restriction: don't send even an off command on the wrong LAN.
@@ -182,24 +183,32 @@ local function requestShapes(on, force)
         shapes.status = "Network restricted"
         return
     end
-    local changed = shapes.target ~= on
-    shapes.target = on
+    -- Include the temperature in the desired state, so color-only changes
+    -- are sent promptly even while both lights are already powered on.
+    local ct = on and NANOLEAF_SYNC_TEMPERATURE and math.floor(kelvin + 0.5) or nil
+    local key = on and (ct and ("on:" .. ct) or "on") or "off"
+    local changed = shapes.target ~= key
+    shapes.target = key
     if changed or force then shapes.retryAt=0 end
     if shapes.pairing then shapes.status="Pairing…"; return end
     if not shapes.token or shapes.authFailed then shapes.status="Pairing required"; return end
     if shapes.task then return end -- serialize commands; newest desired state wins
     -- Reassert periodically in case an external app changed the panels.
-    if not force and shapes.applied==on and os.time() < shapes.recheckAt then return end
+    if not force and shapes.applied==key and os.time() < shapes.recheckAt then return end
     if os.time() < shapes.retryAt then return end
     shapes.status = on and "Turning on…" or "Turning off…"
+    -- A single state request sets power and white temperature together.
+    -- Do not include ct in OFF requests: camera suppression always wins.
+    -- Brightness is intentionally untouched; preserve the panel brightness.
     local body = on and '{"on":{"value":true}}' or '{"on":{"value":false}}'
+    if ct then body = string.format('{"on":{"value":true},"ct":{"value":%d}}',ct) end
     local started = shapesTask(shapes.token .. "/state", "PUT", body, function(code,status)
         shapes.task=nil
         if code==0 and status==204 then
-            shapes.applied=on
+            shapes.applied=key
             shapes.recheckAt=os.time()+30
             shapes.retryAt=0
-            shapes.status=on and "On" or "Off"
+            shapes.status=on and (ct and ("On • " .. ct .. "K") or "On") or "Off"
         elseif status==401 or status==403 then
             shapes.applied=nil
             shapes.authFailed=true
@@ -207,7 +216,9 @@ local function requestShapes(on, force)
             log("Nanoleaf authorization rejected; pair again from Desk")
         else
             shapes.applied=nil
-            shapes.retryAt=os.time()+ (on and 5 or 2)
+            -- Don't delay a newer desired state (especially a camera OFF)
+            -- because an earlier temperature or power request failed.
+            shapes.retryAt=shapes.target==key and (os.time()+(on and 5 or 2)) or 0
             shapes.status="Network error; retrying"
             log("Nanoleaf request failed (HTTP " .. status .. ")")
         end
@@ -426,13 +437,18 @@ refresh = function(force, delay)
     if previousCamera and not cameraOn then cameraGraceUntil = os.time() + 5 end
     meetingApp = options.appMode and not not isMeetingApp(frontApp()) or false
     local on, k, mode = desired()
+    -- Shapes supports up to 6500K. Limit both to the shared range when
+    -- temperature sync is active; otherwise Elgato retains its full range.
+    if NANOLEAF_SYNC_TEMPERATURE and shapesBase and shapes.token and not shapes.authFailed then
+        k = math.min(k, 6500)
+    end
     lastOn, lastK, lastMode = on, k, mode
     if mode == "Away from home Wi-Fi" then
-        requestShapes(nil, force)
+        requestShapes(nil, nil, force)
     else
         -- Actual camera use (not just a foreground meeting app) wins.
         -- Keep panels off for the existing five-second camera release grace.
-        requestShapes(on and detected == false and os.time() >= cameraGraceUntil, force)
+        requestShapes(on and detected == false and os.time() >= cameraGraceUntil, k, force)
     end
     -- A break signal must never override an off rule or interrupt a meeting.
     if focusFlash and (not on or mode == "Camera / meeting" or mode == "Meeting app ready") then
