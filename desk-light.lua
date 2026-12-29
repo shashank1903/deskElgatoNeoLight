@@ -82,7 +82,6 @@ if pref("deviceGuard", false) and EXPECTED_SERIAL == "" then
     return
 end
 local options = {
-    appMode = pref("appMode", true),
     idleOff = pref("idleOff", false),
     displayOnly = pref("displayOnly", false),
     acOnly = pref("acOnly", false),
@@ -116,7 +115,7 @@ local locked = safe(sessionLocked, false)
 local manual = nil               -- {name, k}; temperature override clears on unlock
 local elgatoOffKey = KEY .. "elgatoManualOff." .. IP
 local elgatoManualOff = hs.settings.get(elgatoOffKey) == true
-local cameraOn, meetingApp = false, false
+local cameraOn = false
 local cameraGraceUntil = 0
 local weather = {cloud=nil, sunset=nil, updated=0}
 local weatherBusy = false
@@ -361,15 +360,6 @@ local function request(on, kelvin, force, delay)
     end
 end
 
-local function frontApp()
-    local app = hs.application.frontmostApplication()
-    if not app then return "" end
-    return (app:name() or ""):lower()
-end
-local function isMeetingApp(name)
-    return name:find("microsoft teams", 1, true) or name:find("zoom", 1, true)
-        or name:find("webex", 1, true) or name == "facetime"
-end
 local function cameraInUse()
     local ok, result = pcall(function()
         local unknown=false
@@ -424,15 +414,11 @@ local function desired()
         return false, MEETING_K, "On battery"
     end
     if cameraOn or os.time() < cameraGraceUntil then return true, MEETING_K, "Camera / meeting" end
-    if meetingApp then return true, MEETING_K, "Meeting app ready" end
     if manual then return true, manual.k, manual.name end
     if options.idleOff and safe(function() return hs.host.idleTime() end,0) >= IDLE_SECONDS then
         return false, MEETING_K, "Idle"
     end
-    local app = frontApp()
-    if app:find("visual studio code",1,true) or app == "code" or app == "cursor" then
-        return true, FOCUS_K, "Coding / focus"
-    end
+    -- App switching must not alter the scheduled or manual temperature.
     local mode, k = schedule()
     return true, k, mode
 end
@@ -441,7 +427,6 @@ refresh = function(force, delay)
     local detected = cameraInUse()
     cameraOn = detected == true
     if previousCamera and not cameraOn then cameraGraceUntil = os.time() + 5 end
-    meetingApp = options.appMode and not not isMeetingApp(frontApp()) or false
     local deskOn, k, mode = desired() -- shared automation before per-device overrides
     local on = deskOn and not elgatoManualOff
     -- Shapes supports up to 6500K. Limit both to the shared range when
@@ -453,13 +438,13 @@ refresh = function(force, delay)
     if mode == "Away from home Wi-Fi" then
         requestShapes(nil, nil, force)
     else
-        -- Actual camera use (not just a foreground meeting app) wins.
+        -- Actual camera use always wins.
         -- Keep panels off for the existing five-second camera release grace.
         requestShapes(deskOn and not shapes.manualOff and detected == false
                       and os.time() >= cameraGraceUntil, k, force)
     end
     -- A break signal must never override an off rule or interrupt a meeting.
-    if focusFlash and (not on or mode == "Camera / meeting" or mode == "Meeting app ready") then
+    if focusFlash and (not on or mode == "Camera / meeting") then
         focusFlash = nil
     end
     updateMenu()
@@ -580,7 +565,7 @@ local function auto()
     refresh()
 end
 local function adjust(delta)
-    if cameraOn or meetingApp or os.time() < cameraGraceUntil then
+    if cameraOn or os.time() < cameraGraceUntil then
         hs.alert.show("Meeting lighting locked at " .. MEETING_K .. "K")
         return
     end
@@ -733,7 +718,7 @@ local function buildMenu()
         }},
         {title="-"},
         {title="Automation", menu={
-            menuItem("Meeting app foreground detection", function() toggleOption("appMode") end, options.appMode),
+            {title="Camera-only meeting lighting (automatic)", disabled=true},
             menuItem("Turn off after " .. math.floor(IDLE_SECONDS/60) .. " minutes idle", function() toggleOption("idleOff") end, options.idleOff),
             menuItem("Require matching display", function() toggleOption("displayOnly") end, options.displayOnly),
             menuItem("Require AC power", function() toggleOption("acOnly") end, options.acOnly),
