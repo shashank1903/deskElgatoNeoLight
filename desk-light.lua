@@ -19,6 +19,7 @@ local MORNING_K = 5000
 local WORK_K = 5500
 local EVENING_K = 4500
 local NIGHT_K = 3500
+local LATE_NIGHT_K = 3000 -- 10 PM to 6 AM, local Mac time
 local WEEKEND_K = 4800
 local CLOUDY_K = 6000
 
@@ -59,6 +60,7 @@ end
 MEETING_K, FOCUS_K = temperature(MEETING_K), temperature(FOCUS_K)
 MORNING_K, WORK_K, EVENING_K = temperature(MORNING_K), temperature(WORK_K), temperature(EVENING_K)
 NIGHT_K, WEEKEND_K, CLOUDY_K = temperature(NIGHT_K), temperature(WEEKEND_K), temperature(CLOUDY_K)
+LATE_NIGHT_K = temperature(LATE_NIGHT_K)
 local BASE = "http://" .. IP .. ":9123/elgato/"
 local URL = BASE .. "lights"
 local WEATHER_URL = nil
@@ -82,6 +84,7 @@ if pref("deviceGuard", false) and EXPECTED_SERIAL == "" then
     return
 end
 local options = {
+    lockOff = pref("lockOff", false), -- default: illuminate the awake lock screen
     idleOff = pref("idleOff", false),
     displayOnly = pref("displayOnly", false),
     acOnly = pref("acOnly", false),
@@ -390,7 +393,8 @@ local function schedule()
     local minute = t.hour * 60 + t.min
     local weekend = t.wday == 1 or t.wday == 7
     local k, mode
-    if minute < 6*60 or minute >= 20*60 then k, mode = NIGHT_K, "Night"
+    if minute < 6*60 or minute >= 22*60 then k, mode = LATE_NIGHT_K, "Late night"
+    elseif minute >= 20*60 then k, mode = NIGHT_K, "Night"
     elseif minute < 9*60 then k, mode = MORNING_K, "Morning"
     elseif minute < 17*60 then k, mode = WORK_K, "Work"
     else k, mode = EVENING_K, "Evening" end
@@ -408,7 +412,8 @@ local function schedule()
 end
 local function desired()
     if not options.deviceGuard and options.homeSSID ~= "" and ssid() ~= options.homeSSID then return false, MEETING_K, "Away from home Wi-Fi" end
-    if locked or sleeping or displayAsleep or inactive then return false, MEETING_K, "Locked / asleep" end
+    if sleeping or displayAsleep or inactive then return false, MEETING_K, "Asleep / inactive" end
+    if options.lockOff and locked then return false, MEETING_K, "Locked" end
     if options.displayOnly and not matchingDisplay() then return false, MEETING_K, "Required display disconnected" end
     if options.acOnly and safe(function() return hs.battery.powerSource() end,"AC Power") == "Battery Power" then
         return false, MEETING_K, "On battery"
@@ -444,7 +449,7 @@ refresh = function(force, delay)
                       and os.time() >= cameraGraceUntil, k, force)
     end
     -- A break signal must never override an off rule or interrupt a meeting.
-    if focusFlash and (not on or mode == "Camera / meeting") then
+    if focusFlash and (locked or not on or mode == "Camera / meeting") then
         focusFlash = nil
     end
     updateMenu()
@@ -488,7 +493,7 @@ end
 -- Optional periodic reconciliation: if Control Center changes the light
 -- outside Hammerspoon, restore configured brightness and temperature.
 local function verifyState()
-    if focusFlash or not options.verifyState or verificationBusy or locked or sleeping or displayAsleep or inactive
+    if focusFlash or not options.verifyState or verificationBusy or (options.lockOff and locked) or sleeping or displayAsleep or inactive
         or pendingTimer or activeTask or not confirmedKey or confirmedKey ~= lastKey
         or lastMode == "Away from home Wi-Fi" then return end
     verificationBusy = true
@@ -536,7 +541,7 @@ local function systemEvent(event)
     elseif event == watcher.sessionDidResignActive then
         inactive = true
     elseif event == watcher.systemDidWake then
-        sleeping, displayAsleep = false, false
+        sleeping = false -- display sleep is cleared by screensDidWake, not a background system wake
         local known = safe(sessionLocked, nil)
         if known ~= nil then locked = known end
     elseif event == watcher.screensDidWake then
@@ -710,6 +715,7 @@ local function buildMenu()
         menuItem(shortcutLabel("Focus · " .. FOCUS_K .. "K", "F"), function() preset("Manual focus", FOCUS_K) end),
         menuItem("Relax · " .. EVENING_K .. "K", function() preset("Manual relax", EVENING_K) end),
         menuItem(shortcutLabel("Night · " .. NIGHT_K .. "K", "N"), function() preset("Manual night", NIGHT_K) end),
+        menuItem("Late night · " .. LATE_NIGHT_K .. "K", function() preset("Manual late night", LATE_NIGHT_K) end),
         {title="Temperature", menu={
             menuItem(shortcutLabel("Cooler (+250K)", "right"), function() adjust(250) end),
             menuItem(shortcutLabel("Warmer (−250K)", "left"), function() adjust(-250) end),
@@ -719,6 +725,7 @@ local function buildMenu()
         {title="-"},
         {title="Automation", menu={
             {title="Camera-only meeting lighting (automatic)", disabled=true},
+            menuItem("Keep lights off until unlocked", function() toggleOption("lockOff") end, options.lockOff),
             menuItem("Turn off after " .. math.floor(IDLE_SECONDS/60) .. " minutes idle", function() toggleOption("idleOff") end, options.idleOff),
             menuItem("Require matching display", function() toggleOption("displayOnly") end, options.displayOnly),
             menuItem("Require AC power", function() toggleOption("acOnly") end, options.acOnly),
